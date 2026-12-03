@@ -42,24 +42,6 @@ class LLMProvider(ABC):
         pass
 
 
-class MockProvider(LLMProvider):
-    def decide(
-        self,
-        objective: str,
-        history: list[Step],
-        tools: ToolRegistry,
-        on_delta: DeltaCallback | None = None,
-    ) -> Decision:
-        answered = any(s.observation and "linear" in s.observation.lower() for s in history)
-        if answered:
-            answer = "Linear alternatives: Height, Shortcut, Plane, Monday, ClickUp."
-            if on_delta:
-                for word in answer.split():
-                    on_delta(word + " ")
-            return Decision(kind="final", final_answer=answer)
-        return Decision(kind="tool", tool_name="web_search", arguments={"query": "alternatives to Linear pricing"})
-
-
 class OpenAIProvider(LLMProvider):
     def __init__(
         self,

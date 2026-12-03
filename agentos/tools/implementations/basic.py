@@ -57,7 +57,7 @@ class DeepSeekSearch:
         return json.dumps({"query": query, "results": results}, ensure_ascii=False)
 
 
-def add_tools(registry: ToolRegistry, api_key: str | None = None) -> ToolRegistry:
+def add_tools(registry: ToolRegistry, api_key: str) -> ToolRegistry:
     registry.register(
         Tool(
             name="calculator",
@@ -70,10 +70,6 @@ def add_tools(registry: ToolRegistry, api_key: str | None = None) -> ToolRegistr
             fn=lambda expression: eval(expression, {"__builtins__": {}}, {}),
         )
     )
-    if api_key:
-        search = DeepSeekSearch(api_key).search
-    else:
-        search = lambda query: f"Mock results for: {query}"
     registry.register(
         Tool(
             name="web_search",
@@ -86,11 +82,11 @@ def add_tools(registry: ToolRegistry, api_key: str | None = None) -> ToolRegistr
                 "properties": {"query": {"type": "string"}},
                 "required": ["query"],
             },
-            fn=search,
+            fn=DeepSeekSearch(api_key).search,
         )
     )
     return registry
 
 
-def build_tools(api_key: str | None = None) -> ToolRegistry:
+def build_tools(api_key: str) -> ToolRegistry:
     return add_tools(ToolRegistry(), api_key=api_key)
