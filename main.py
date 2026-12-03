@@ -20,13 +20,21 @@ def build_provider() -> LLMProvider:
     return MockProvider()
 
 
+def emit(chunk: str) -> None:
+    print(chunk, end="", flush=True)
+
+
 def main() -> None:
     api_key = os.environ.get("DEEPSEEK_API_KEY")
     agent = Agent(build_provider(), build_tools(api_key=api_key))
-    result = agent.run("what are alternates of linear app?")
-    print(result)
-    for step in agent.steps:
-        print(json.dumps(asdict(step)))
+    try:
+        agent.run("what are alternates of linear app?", on_delta=emit)
+    finally:
+        print()
+        for step in agent.steps:
+            if step.decision.get("kind") == "final":
+                continue
+            print(json.dumps(asdict(step)))
 
 
 if __name__ == "__main__":

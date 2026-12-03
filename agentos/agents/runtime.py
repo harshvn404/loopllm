@@ -1,7 +1,8 @@
 import time
 from dataclasses import asdict
+from typing import Callable
 
-from agentos.agents.base import Decision, LLMProvider, Step
+from agentos.agents.base import LLMProvider, Step
 from agentos.tools.registry import ToolRegistry
 
 
@@ -19,13 +20,19 @@ class Agent:
         self.timeout = timeout
         self.steps: list[Step] = []
 
-    def run(self, objective: str) -> str:
+    def run(
+        self,
+        objective: str,
+        on_delta: Callable[[str], None] | None = None,
+    ) -> str:
         deadline = time.monotonic() + self.timeout
         for index in range(self.max_steps):
             if time.monotonic() > deadline:
                 raise TimeoutError("agent exceeded time limit")
             try:
-                decision = self.provider.decide(objective, self.steps, self.tools)
+                decision = self.provider.decide(
+                    objective, self.steps, self.tools, on_delta=on_delta
+                )
             except Exception as exc:
                 self.steps.append(Step(index, {}, error=f"model error: {exc}"))
                 continue
