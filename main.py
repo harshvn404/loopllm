@@ -1,5 +1,6 @@
 import json
 import os
+import sys
 from dataclasses import asdict
 
 from dotenv import load_dotenv
@@ -17,7 +18,20 @@ def build_provider(api_key: str) -> DeepSeekProvider:
 
 
 def emit(chunk: str) -> None:
-    print(chunk, end="", flush=True)
+    print(chunk, end="", file=sys.stderr, flush=True)
+
+
+def report_validation_error(errors: list[str], retrying: bool) -> None:
+    state = "retrying" if retrying else "failed"
+    print(f"\n[invalid structured output; {state}]", file=sys.stderr, flush=True)
+
+
+def log_steps(agent: Agent) -> None:
+    print(file=sys.stderr)
+    for step in agent.steps:
+        if step.decision.get("kind") == "final" and not step.error:
+            continue
+        print(json.dumps(asdict(step)), file=sys.stderr)
 
 
 def main() -> None:
@@ -26,13 +40,17 @@ def main() -> None:
         raise RuntimeError("DEEPSEEK_API_KEY is required")
     agent = Agent(build_provider(api_key), build_tools(api_key=api_key))
     try:
-        agent.run("what are alternates of linear app?", on_delta=emit)
+        result = agent.run(
+            "what are latest news of jensen huang",
+            on_delta=emit,
+            on_validation_error=report_validation_error,
+        )
+    except Exception as exc:
+        print(f"error: {exc}", file=sys.stderr, flush=True)
+        raise SystemExit(1)
     finally:
-        print()
-        for step in agent.steps:
-            if step.decision.get("kind") == "final":
-                continue
-            print(json.dumps(asdict(step)))
+        log_steps(agent)
+    print(result)
 
 
 if __name__ == "__main__":

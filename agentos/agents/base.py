@@ -6,11 +6,27 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Callable
 
+from agentos.schemas.result import PAYLOAD_EXAMPLE, RESULT_EXAMPLE
+
 if TYPE_CHECKING:
     from agentos.tools.registry import ToolRegistry
 
 
 DeltaCallback = Callable[[str], None]
+
+SYSTEM_PROMPT = (
+    "You are a general AI agent. Use tools when needed. "
+    "When you finish, respond ONLY with a JSON object in json format matching this shape: "
+    + json.dumps(RESULT_EXAMPLE)
+    + ". For competitor research, set payload.type to competitor_research and make payload.data "
+    "exactly this shape: "
+    + json.dumps(PAYLOAD_EXAMPLE["data"])
+    + ". Use at least five alternatives; each alternative must have only name, pricing, evidence "
+    "(an array of URL strings). Use past tense only for events a source confirms already happened; "
+    "call unconfirmed future events scheduled or reported, and put contested claims in limitations. "
+    "Use exact names, titles, dates, and numbers from tool evidence; do not infer additional titles "
+    "or facts. Prefer primary sources. Do not output markdown outside the JSON."
+)
 
 
 @dataclass
@@ -28,6 +44,7 @@ class Step:
     decision: dict
     observation: str | None = None
     error: str | None = None
+    feedback: str | None = None
 
 
 class LLMProvider(ABC):
@@ -102,10 +119,12 @@ class OpenAIProvider(LLMProvider):
         on_delta: DeltaCallback | None = None,
     ) -> Decision:
         messages = [
-            {"role": "system", "content": "You are a research agent. Use tools, then answer."},
+            {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": objective},
         ]
         for step in history:
+            if step.feedback:
+                messages.append({"role": "user", "content": step.feedback})
             if step.decision.get("kind") == "tool":
                 call_id = step.decision.get("tool_call_id") or f"call_{step.index}"
                 messages.append(
@@ -181,5 +200,9 @@ class DeepSeekProvider(OpenAIProvider):
             api_key=api_key,
             model=model,
             base_url=base_url,
-            extra_body={"thinking": {"type": "disabled"}},
+            extra_body={
+                "thinking": {"type": "disabled"},
+                "response_format": {"type": "json_object"},
+                "max_tokens": 4096,
+            },
         )
