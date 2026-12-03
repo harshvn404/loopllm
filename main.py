@@ -21,8 +21,9 @@ def build_provider() -> LLMProvider:
 
 
 def main() -> None:
-    agent = Agent(build_provider(), build_tools())
-    result = agent.run("what is the value of 12891+88123.")
+    api_key = os.environ.get("DEEPSEEK_API_KEY")
+    agent = Agent(build_provider(), build_tools(api_key=api_key))
+    result = agent.run("what are alternates of linear app?")
     print(result)
     for step in agent.steps:
         print(json.dumps(asdict(step)))
