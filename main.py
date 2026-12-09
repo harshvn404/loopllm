@@ -7,6 +7,7 @@ from dotenv import load_dotenv
 
 from agentos.agents.base import DeepSeekProvider
 from agentos.agents.runtime import Agent
+from agentos.db.repository import ExecutionStore
 from agentos.tools.implementations.basic import build_tools
 
 load_dotenv()
@@ -38,7 +39,8 @@ def main() -> None:
     api_key = os.environ.get("DEEPSEEK_API_KEY")
     if not api_key:
         raise RuntimeError("DEEPSEEK_API_KEY is required")
-    agent = Agent(build_provider(api_key), build_tools(api_key=api_key))
+    store = ExecutionStore() if os.environ.get("DATABASE_URL") else None
+    agent = Agent(build_provider(api_key), build_tools(api_key=api_key), store=store)
     try:
         result = agent.run(
             "what are latest news of jensen huang",
@@ -49,6 +51,8 @@ def main() -> None:
         print(f"error: {exc}", file=sys.stderr, flush=True)
         raise SystemExit(1)
     finally:
+        if agent.execution_id:
+            print(f"execution_id={agent.execution_id}", file=sys.stderr)
         log_steps(agent)
     print(result)
 

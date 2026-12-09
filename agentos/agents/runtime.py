@@ -1,8 +1,11 @@
+import json
 import time
 from dataclasses import asdict
+from datetime import datetime, timezone
 from typing import Callable
 
 from agentos.agents.base import LLMProvider, Step
+from agentos.db.repository import ExecutionStore
 from agentos.schemas.result import validate_result
 from agentos.tools.registry import ToolRegistry
 
@@ -15,13 +18,33 @@ class Agent:
         max_steps: int = 8,
         timeout: float = 60.0,
         max_final_retries: int = 2,
+        store: ExecutionStore | None = None,
     ):
         self.provider = provider
         self.tools = tools
         self.max_steps = max_steps
         self.timeout = timeout
         self.max_final_retries = max_final_retries
+        self.store = store
         self.steps: list[Step] = []
+        self.execution_id: str | None = None
+        self._step_seq = 0
+
+    def _record_step(self, step: Step, kind: str) -> str | None:
+        self.steps.append(step)
+        if not self.store or not self.execution_id:
+            return None
+        self._step_seq += 1
+        return self.store.insert_step(
+            execution_id=self.execution_id,
+            seq=self._step_seq,
+            step_index=step.index,
+            kind=kind,
+            decision=step.decision,
+            observation=step.observation,
+            error=step.error,
+            feedback=step.feedback,
+        )
 
     def run(
         self,
@@ -31,6 +54,34 @@ class Agent:
     ) -> str:
         deadline = time.monotonic() + self.timeout
         final_retries = 0
+        if self.store:
+            self.execution_id = self.store.create_execution(
+                objective=objective,
+                provider=self.provider.__class__.__name__.replace("Provider", "").lower(),
+                model=getattr(self.provider, "model", "unknown"),
+                max_steps=self.max_steps,
+                timeout_seconds=self.timeout,
+            )
+        try:
+            result = self._run(objective, deadline, final_retries, on_delta, on_validation_error)
+        except Exception as exc:
+            if self.store and self.execution_id:
+                self.store.finish_execution(self.execution_id, status="failed", error=str(exc))
+            raise
+        if self.store and self.execution_id:
+            self.store.finish_execution(
+                self.execution_id, status="completed", final_result=json.loads(result)
+            )
+        return result
+
+    def _run(
+        self,
+        objective: str,
+        deadline: float,
+        final_retries: int,
+        on_delta: Callable[[str], None] | None,
+        on_validation_error: Callable[[list[str], bool], None] | None,
+    ) -> str:
         for index in range(self.max_steps):
             if time.monotonic() > deadline:
                 raise TimeoutError("agent exceeded time limit")
@@ -39,7 +90,7 @@ class Agent:
                     objective, self.steps, self.tools, on_delta=on_delta
                 )
             except Exception as exc:
-                self.steps.append(Step(index, {}, error=f"model error: {exc}"))
+                self._record_step(Step(index, {}, error=f"model error: {exc}"), "model_error")
                 continue
             if decision.kind == "final":
                 raw = decision.final_answer or ""
@@ -48,7 +99,7 @@ class Agent:
                     shown = errors[:8]
                     suffix = f" (+{len(errors) - len(shown)} more)" if len(errors) > len(shown) else ""
                     message = "invalid final output: " + "; ".join(shown) + suffix
-                    self.steps.append(Step(index, asdict(decision), error=message))
+                    self._record_step(Step(index, asdict(decision), error=message), "final_invalid")
                     if final_retries >= self.max_final_retries:
                         if on_validation_error:
                             on_validation_error(errors, False)
@@ -65,13 +116,43 @@ class Agent:
                         "five objects with only name, pricing, and evidence (array of URL strings). "
                         "Do not use markdown."
                     )
-                    self.steps.append(Step(index, {}, feedback=feedback))
+                    self._record_step(Step(index, {}, feedback=feedback), "validation_feedback")
                     continue
-                self.steps.append(Step(index, asdict(decision)))
+                self._record_step(Step(index, asdict(decision)), "final")
                 return raw
+            started = datetime.now(timezone.utc)
+            t0 = time.monotonic()
             try:
                 observation = self.tools.execute(decision.tool_name, decision.arguments)
-                self.steps.append(Step(index, asdict(decision), observation=observation))
+                step_id = self._record_step(Step(index, asdict(decision), observation=observation), "tool_result")
+                if self.store and self.execution_id and step_id:
+                    finished = datetime.now(timezone.utc)
+                    self.store.insert_tool_execution(
+                        execution_id=self.execution_id,
+                        step_id=step_id,
+                        tool_name=decision.tool_name or "",
+                        tool_call_id=decision.tool_call_id,
+                        arguments=decision.arguments,
+                        status="completed",
+                        result=observation,
+                        started_at=started,
+                        finished_at=finished,
+                        duration_ms=int((time.monotonic() - t0) * 1000),
+                    )
             except Exception as exc:
-                self.steps.append(Step(index, asdict(decision), error=str(exc)))
+                step_id = self._record_step(Step(index, asdict(decision), error=str(exc)), "tool_error")
+                if self.store and self.execution_id and step_id:
+                    finished = datetime.now(timezone.utc)
+                    self.store.insert_tool_execution(
+                        execution_id=self.execution_id,
+                        step_id=step_id,
+                        tool_name=decision.tool_name or "",
+                        tool_call_id=decision.tool_call_id,
+                        arguments=decision.arguments,
+                        status="failed",
+                        error=str(exc),
+                        started_at=started,
+                        finished_at=finished,
+                        duration_ms=int((time.monotonic() - t0) * 1000),
+                    )
         raise RuntimeError("agent exceeded step limit")
