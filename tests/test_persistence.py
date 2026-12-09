@@ -70,7 +70,7 @@ def test_execution_and_steps_are_persisted():
             (execution_id,),
         ).fetchone()
         steps = conn.execute(
-            "select kind, observation, error from agent_steps where execution_id = %s order by seq",
+            "select kind, tool_name, observation, error from agent_steps where execution_id = %s order by seq",
             (execution_id,),
         ).fetchall()
         tools = conn.execute(
@@ -83,8 +83,8 @@ def test_execution_and_steps_are_persisted():
     assert execution[0] == "completed"
     assert execution[1] == "persist this"
     assert execution[2]["answer"] == "persisted"
-    assert [(s[0], s[1], s[2]) for s in steps] == [
-        ("tool_result", "hi", None),
-        ("final", None, None),
+    assert [(s[0], s[1], s[2], s[3]) for s in steps] == [
+        ("tool_result", "echo", "hi", None),
+        ("final", None, None, None),
     ]
     assert [(t[0], t[1], t[2], t[3]) for t in tools] == [("echo", "completed", "hi", None)]

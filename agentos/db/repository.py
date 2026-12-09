@@ -69,6 +69,7 @@ class ExecutionStore:
         seq: int,
         step_index: int,
         kind: str,
+        tool_name: str | None = None,
         decision: dict | None = None,
         observation: str | None = None,
         error: str | None = None,
@@ -77,8 +78,8 @@ class ExecutionStore:
         with self._connect() as conn:
             row = conn.execute(
                 """
-                insert into agent_steps (execution_id, seq, step_index, kind, decision, observation, error, feedback)
-                values (%s, %s, %s, %s, %s, %s, %s, %s)
+                insert into agent_steps (execution_id, seq, step_index, kind, tool_name, decision, observation, error, feedback)
+                values (%s, %s, %s, %s, %s, %s, %s, %s, %s)
                 returning id
                 """,
                 (
@@ -86,6 +87,7 @@ class ExecutionStore:
                     seq,
                     step_index,
                     kind,
+                    tool_name,
                     _json(decision or {}),
                     observation,
                     error,

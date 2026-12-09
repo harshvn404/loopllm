@@ -35,11 +35,13 @@ class Agent:
         if not self.store or not self.execution_id:
             return None
         self._step_seq += 1
+        tool_name = step.decision.get("tool_name") if step.decision else None
         return self.store.insert_step(
             execution_id=self.execution_id,
             seq=self._step_seq,
             step_index=step.index,
             kind=kind,
+            tool_name=tool_name,
             decision=step.decision,
             observation=step.observation,
             error=step.error,
