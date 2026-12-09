@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 import sys
 from dataclasses import asdict
@@ -11,6 +12,15 @@ from agentos.db.repository import ExecutionStore
 from agentos.tools.implementations.basic import build_tools
 
 load_dotenv()
+
+
+def configure_logging() -> None:
+    level = os.environ.get("LOG_LEVEL", "INFO").upper()
+    logging.basicConfig(
+        level=level,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        stream=sys.stderr,
+    )
 
 
 def build_provider(api_key: str) -> DeepSeekProvider:
@@ -36,6 +46,7 @@ def log_steps(agent: Agent) -> None:
 
 
 def main() -> None:
+    configure_logging()
     api_key = os.environ.get("DEEPSEEK_API_KEY")
     if not api_key:
         raise RuntimeError("DEEPSEEK_API_KEY is required")

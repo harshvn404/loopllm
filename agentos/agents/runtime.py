@@ -1,4 +1,5 @@
 import json
+import logging
 import time
 from dataclasses import asdict
 from datetime import datetime, timezone
@@ -8,6 +9,8 @@ from agentos.agents.base import LLMProvider, Step
 from agentos.db.repository import ExecutionStore
 from agentos.schemas.result import validate_result
 from agentos.tools.registry import ToolRegistry
+
+logger = logging.getLogger(__name__)
 
 
 class Agent:
@@ -64,9 +67,13 @@ class Agent:
                 max_steps=self.max_steps,
                 timeout_seconds=self.timeout,
             )
+            logger.info("execution started id=%s model=%s", self.execution_id, getattr(self.provider, "model", "unknown"))
+        else:
+            logger.info("execution started (no persistence) model=%s", getattr(self.provider, "model", "unknown"))
         try:
             result = self._run(objective, deadline, final_retries, on_delta, on_validation_error)
         except Exception as exc:
+            logger.exception("execution failed id=%s error=%s", self.execution_id, exc)
             if self.store and self.execution_id:
                 self.store.finish_execution(self.execution_id, status="failed", error=str(exc))
             raise
@@ -74,6 +81,7 @@ class Agent:
             self.store.finish_execution(
                 self.execution_id, status="completed", final_result=json.loads(result)
             )
+        logger.info("execution completed id=%s steps=%s", self.execution_id, len(self.steps))
         return result
 
     def _run(
@@ -87,11 +95,13 @@ class Agent:
         for index in range(self.max_steps):
             if time.monotonic() > deadline:
                 raise TimeoutError("agent exceeded time limit")
+            logger.info("step %s: deciding", index)
             try:
                 decision = self.provider.decide(
                     objective, self.steps, self.tools, on_delta=on_delta
                 )
             except Exception as exc:
+                logger.warning("step %s: model error: %s", index, exc)
                 self._record_step(Step(index, {}, error=f"model error: {exc}"), "model_error")
                 continue
             if decision.kind == "final":
@@ -101,6 +111,7 @@ class Agent:
                     shown = errors[:8]
                     suffix = f" (+{len(errors) - len(shown)} more)" if len(errors) > len(shown) else ""
                     message = "invalid final output: " + "; ".join(shown) + suffix
+                    logger.warning("step %s: invalid final output (%s errors)%s", index, len(errors), suffix)
                     self._record_step(Step(index, asdict(decision), error=message), "final_invalid")
                     if final_retries >= self.max_final_retries:
                         if on_validation_error:
@@ -120,41 +131,48 @@ class Agent:
                     )
                     self._record_step(Step(index, {}, feedback=feedback), "validation_feedback")
                     continue
+                logger.info("step %s: final answer accepted", index)
                 self._record_step(Step(index, asdict(decision)), "final")
                 return raw
+            tool_name = decision.tool_name or ""
+            logger.info("step %s: tool call name=%s args=%s", index, tool_name, json.dumps(decision.arguments, ensure_ascii=False))
             started = datetime.now(timezone.utc)
             t0 = time.monotonic()
             try:
                 observation = self.tools.execute(decision.tool_name, decision.arguments)
+                duration_ms = int((time.monotonic() - t0) * 1000)
+                logger.info("step %s: tool result name=%s duration_ms=%s chars=%s", index, tool_name, duration_ms, len(observation))
                 step_id = self._record_step(Step(index, asdict(decision), observation=observation), "tool_result")
                 if self.store and self.execution_id and step_id:
                     finished = datetime.now(timezone.utc)
                     self.store.insert_tool_execution(
                         execution_id=self.execution_id,
                         step_id=step_id,
-                        tool_name=decision.tool_name or "",
+                        tool_name=tool_name,
                         tool_call_id=decision.tool_call_id,
                         arguments=decision.arguments,
                         status="completed",
                         result=observation,
                         started_at=started,
                         finished_at=finished,
-                        duration_ms=int((time.monotonic() - t0) * 1000),
+                        duration_ms=duration_ms,
                     )
             except Exception as exc:
+                duration_ms = int((time.monotonic() - t0) * 1000)
+                logger.warning("step %s: tool error name=%s duration_ms=%s error=%s", index, tool_name, duration_ms, exc)
                 step_id = self._record_step(Step(index, asdict(decision), error=str(exc)), "tool_error")
                 if self.store and self.execution_id and step_id:
                     finished = datetime.now(timezone.utc)
                     self.store.insert_tool_execution(
                         execution_id=self.execution_id,
                         step_id=step_id,
-                        tool_name=decision.tool_name or "",
+                        tool_name=tool_name,
                         tool_call_id=decision.tool_call_id,
                         arguments=decision.arguments,
                         status="failed",
                         error=str(exc),
                         started_at=started,
                         finished_at=finished,
-                        duration_ms=int((time.monotonic() - t0) * 1000),
+                        duration_ms=duration_ms,
                     )
         raise RuntimeError("agent exceeded step limit")
