@@ -47,6 +47,9 @@ def log_steps(agent: Agent) -> None:
 
 def main() -> None:
     configure_logging()
+    if len(sys.argv) < 2:
+        raise SystemExit('usage: uv run main.py "objective"')
+    objective = " ".join(sys.argv[1:])
     api_key = os.environ.get("DEEPSEEK_API_KEY")
     if not api_key:
         raise RuntimeError("DEEPSEEK_API_KEY is required")
@@ -54,7 +57,7 @@ def main() -> None:
     agent = Agent(build_provider(api_key), build_tools(api_key=api_key), store=store)
     try:
         result = agent.run(
-            "what are latest news of jensen huang",
+            objective,
             on_delta=emit,
             on_validation_error=report_validation_error,
         )
