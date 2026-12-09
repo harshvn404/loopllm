@@ -138,3 +138,75 @@ class ExecutionStore:
             ).fetchone()
             conn.commit()
         return str(row[0])
+
+
+    def get_execution(self, execution_id: str) -> dict | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                select id, objective, status, provider, model, final_result, error, started_at, finished_at
+                from executions where id = %s
+                """,
+                (execution_id,),
+            ).fetchone()
+        if not row:
+            return None
+        return {
+            "id": str(row[0]),
+            "objective": row[1],
+            "status": row[2],
+            "provider": row[3],
+            "model": row[4],
+            "final_result": row[5],
+            "error": row[6],
+            "started_at": row[7].isoformat() if row[7] else None,
+            "finished_at": row[8].isoformat() if row[8] else None,
+        }
+
+    def list_steps(self, execution_id: str) -> list[dict]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                select seq, step_index, kind, tool_name, decision, observation, error, feedback, created_at
+                from agent_steps where execution_id = %s order by seq
+                """,
+                (execution_id,),
+            ).fetchall()
+        return [
+            {
+                "seq": row[0],
+                "step_index": row[1],
+                "kind": row[2],
+                "tool_name": row[3],
+                "decision": row[4],
+                "observation": row[5],
+                "error": row[6],
+                "feedback": row[7],
+                "created_at": row[8].isoformat() if row[8] else None,
+            }
+            for row in rows
+        ]
+
+    def list_tool_executions(self, execution_id: str) -> list[dict]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                select tool_name, tool_call_id, arguments, status, result, error, duration_ms, started_at, finished_at
+                from tool_executions where execution_id = %s order by started_at
+                """,
+                (execution_id,),
+            ).fetchall()
+        return [
+            {
+                "tool_name": row[0],
+                "tool_call_id": row[1],
+                "arguments": row[2],
+                "status": row[3],
+                "result": row[4],
+                "error": row[5],
+                "duration_ms": row[6],
+                "started_at": row[7].isoformat() if row[7] else None,
+                "finished_at": row[8].isoformat() if row[8] else None,
+            }
+            for row in rows
+        ]
