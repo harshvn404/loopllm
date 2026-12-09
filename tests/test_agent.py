@@ -217,3 +217,46 @@ def test_max_tool_calls_per_turn():
     assert calls == ["a", "b"]
     step = provider.histories[1][0]
     assert step.tool_results[2]["error"] == "too many tool calls (max 2)"
+
+
+def test_multiple_tool_calls_run_concurrently():
+    final = valid_result("concurrent")
+    provider = FakeProvider(
+        [
+            Decision(
+                kind="tool",
+                tool_calls=[
+                    {"id": "call_1", "name": "slow_a", "arguments": {}},
+                    {"id": "call_2", "name": "slow_b", "arguments": {}},
+                ],
+            ),
+            Decision(kind="final", final_answer=final),
+        ]
+    )
+    registry = ToolRegistry()
+    registry.register(
+        Tool(
+            name="slow_a",
+            description="slow a",
+            parameters={"type": "object", "properties": {}},
+            fn=lambda: (time.sleep(0.2), "A")[1],
+        )
+    )
+    registry.register(
+        Tool(
+            name="slow_b",
+            description="slow b",
+            parameters={"type": "object", "properties": {}},
+            fn=lambda: (time.sleep(0.2), "B")[1],
+        )
+    )
+    agent = Agent(provider, registry)
+
+    start = time.monotonic()
+    assert agent.run("go") == final
+    elapsed = time.monotonic() - start
+
+    assert elapsed < 0.35
+    step = provider.histories[1][0]
+    assert [r["tool_call_id"] for r in step.tool_results] == ["call_1", "call_2"]
+    assert [r["observation"] for r in step.tool_results] == ["A", "B"]

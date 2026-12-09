@@ -1,6 +1,7 @@
 import json
 import logging
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict
 from datetime import datetime, timezone
 from typing import Callable
@@ -140,21 +141,23 @@ class Agent:
                 logger.info("step %s: final answer accepted", index)
                 self._record_step(Step(index, asdict(decision)), "final")
                 return raw
-            tool_results = []
-            execution_rows = []
             calls = list(decision.tool_calls)
+            results_by_index: list[dict | None] = [None] * len(calls)
+            rows_by_index: list[tuple | None] = [None] * len(calls)
+            runnable: list[tuple[int, dict]] = []
 
             for i, call in enumerate(calls):
                 if i >= self.max_tool_calls_per_turn:
-                    tool_results.append(
-                        {
-                            "tool_call_id": call.get("id"),
-                            "name": call.get("name"),
-                            "arguments": call.get("arguments", {}),
-                            "error": f"too many tool calls (max {self.max_tool_calls_per_turn})",
-                        }
-                    )
-                    continue
+                    results_by_index[i] = {
+                        "tool_call_id": call.get("id"),
+                        "name": call.get("name"),
+                        "arguments": call.get("arguments", {}),
+                        "error": f"too many tool calls (max {self.max_tool_calls_per_turn})",
+                    }
+                else:
+                    runnable.append((i, call))
+
+            def run_one(call: dict) -> tuple[dict, tuple]:
                 tool_name = call.get("name") or ""
                 arguments = call.get("arguments") or {}
                 logger.info(
@@ -175,9 +178,7 @@ class Agent:
                         "arguments": arguments,
                         "error": error,
                     }
-                    tool_results.append(result)
-                    execution_rows.append((result, "failed", started, datetime.now(timezone.utc), duration_ms))
-                    continue
+                    return result, (result, "failed", started, datetime.now(timezone.utc), duration_ms)
                 try:
                     observation = self.tools.execute(tool_name, arguments)
                     duration_ms = int((time.monotonic() - t0) * 1000)
@@ -194,8 +195,7 @@ class Agent:
                         "arguments": arguments,
                         "observation": observation,
                     }
-                    tool_results.append(result)
-                    execution_rows.append((result, "completed", started, datetime.now(timezone.utc), duration_ms))
+                    return result, (result, "completed", started, datetime.now(timezone.utc), duration_ms)
                 except Exception as exc:
                     duration_ms = int((time.monotonic() - t0) * 1000)
                     logger.warning(
@@ -208,8 +208,27 @@ class Agent:
                         "arguments": arguments,
                         "error": str(exc),
                     }
-                    tool_results.append(result)
-                    execution_rows.append((result, "failed", started, datetime.now(timezone.utc), duration_ms))
+                    return result, (result, "failed", started, datetime.now(timezone.utc), duration_ms)
+
+            if runnable:
+                max_workers = min(len(runnable), self.max_tool_calls_per_turn)
+                if len(runnable) > 1:
+                    logger.info("step %s: running %s tool calls concurrently (workers=%s)", index, len(runnable), max_workers)
+                logger.info("step %s: starting %s tool thread(s) for %s call(s)", index, max_workers, len(runnable))
+                with ThreadPoolExecutor(max_workers=max_workers) as executor:
+                    futures = {}
+                    for i, call in runnable:
+                        logger.info("step %s: scheduling tool thread name=%s id=%s", index, call.get("name") or "", call.get("id"))
+                        futures[executor.submit(run_one, call)] = i
+                    for future in as_completed(futures):
+                        i = futures[future]
+                        result, row = future.result()
+                        results_by_index[i] = result
+                        rows_by_index[i] = row
+                        logger.info("step %s: tool thread completed name=%s id=%s", index, result.get("name"), result.get("tool_call_id"))
+
+            tool_results = [r for r in results_by_index if r is not None]
+            execution_rows = [r for r in rows_by_index if r is not None]
 
             step_id = self._record_step(Step(index, asdict(decision), tool_results=tool_results), "tool_batch")
             if self.store and self.execution_id and step_id:
