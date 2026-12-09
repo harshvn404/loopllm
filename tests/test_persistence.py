@@ -51,7 +51,7 @@ def test_execution_and_steps_are_persisted():
     agent = Agent(
         FakeProvider(
             [
-                Decision(kind="tool", tool_name="echo", arguments={"value": "hi"}, tool_call_id="call_1"),
+                Decision(kind="tool", tool_calls=[{"id": "call_1", "name": "echo", "arguments": {"value": "hi"}}]),
                 Decision(kind="final", final_answer=valid_result("persisted")),
             ]
         ),
@@ -83,8 +83,9 @@ def test_execution_and_steps_are_persisted():
     assert execution[0] == "completed"
     assert execution[1] == "persist this"
     assert execution[2]["answer"] == "persisted"
-    assert [(s[0], s[1], s[2], s[3]) for s in steps] == [
-        ("tool_result", "echo", "hi", None),
-        ("final", None, None, None),
-    ]
+    assert steps[0][0] == "tool_batch"
+    assert steps[0][1] == "echo"
+    assert json.loads(steps[0][2])[0]["observation"] == "hi"
+    assert steps[0][3] is None
+    assert (steps[1][0], steps[1][1], steps[1][2], steps[1][3]) == ("final", None, None, None)
     assert [(t[0], t[1], t[2], t[3]) for t in tools] == [("echo", "completed", "hi", None)]

@@ -34,9 +34,7 @@ SYSTEM_PROMPT = (
 @dataclass
 class Decision:
     kind: str
-    tool_name: str | None = None
-    arguments: dict = field(default_factory=dict)
-    tool_call_id: str | None = None
+    tool_calls: list[dict] = field(default_factory=list)
     final_answer: str | None = None
 
 
@@ -44,7 +42,7 @@ class Decision:
 class Step:
     index: int
     decision: dict
-    observation: str | None = None
+    tool_results: list[dict] = field(default_factory=list)
     error: str | None = None
     feedback: str | None = None
 
@@ -113,6 +111,28 @@ class OpenAIProvider(LLMProvider):
             message["tool_calls"] = [calls[key] for key in sorted(calls)]
         return message
 
+    def _parse_tool_calls(self, message: dict) -> list[dict]:
+        calls = []
+        for i, raw in enumerate(message.get("tool_calls") or []):
+            fn = raw.get("function") or {}
+            arguments_raw = fn.get("arguments") or "{}"
+            error = None
+            try:
+                arguments = json.loads(arguments_raw)
+            except Exception as exc:
+                arguments = {}
+                error = f"invalid tool arguments: {exc}"
+            calls.append(
+                {
+                    "id": raw.get("id") or f"call_{i}",
+                    "name": fn.get("name") or "",
+                    "arguments": arguments,
+                    "arguments_raw": arguments_raw,
+                    "error": error,
+                }
+            )
+        return calls
+
     def decide(
         self,
         objective: str,
@@ -128,30 +148,34 @@ class OpenAIProvider(LLMProvider):
             if step.feedback:
                 messages.append({"role": "user", "content": step.feedback})
             if step.decision.get("kind") == "tool":
-                call_id = step.decision.get("tool_call_id") or f"call_{step.index}"
+                tool_calls = step.decision.get("tool_calls") or []
                 messages.append(
                     {
                         "role": "assistant",
                         "content": None,
                         "tool_calls": [
                             {
-                                "id": call_id,
+                                "id": call.get("id") or f"call_{step.index}_{i}",
                                 "type": "function",
                                 "function": {
-                                    "name": step.decision["tool_name"],
-                                    "arguments": json.dumps(step.decision.get("arguments", {})),
+                                    "name": call.get("name") or "",
+                                    "arguments": json.dumps(call.get("arguments", {})),
                                 },
                             }
+                            for i, call in enumerate(tool_calls)
                         ],
                     }
                 )
-                if step.observation is not None:
+                for result in step.tool_results:
+                    content = result.get("observation")
+                    if content is None:
+                        content = f"error: {result.get('error', 'unknown error')}"
                     messages.append(
-                        {"role": "tool", "tool_call_id": call_id, "content": step.observation}
-                    )
-                elif step.error:
-                    messages.append(
-                        {"role": "tool", "tool_call_id": call_id, "content": f"error: {step.error}"}
+                        {
+                            "role": "tool",
+                            "tool_call_id": result.get("tool_call_id") or "",
+                            "content": content,
+                        }
                     )
             elif step.decision.get("kind") == "final":
                 messages.append(
@@ -181,13 +205,7 @@ class OpenAIProvider(LLMProvider):
             with urllib.request.urlopen(request, timeout=30) as response:
                 message = json.load(response)["choices"][0]["message"]
         if message.get("tool_calls"):
-            call = message["tool_calls"][0]["function"]
-            return Decision(
-                kind="tool",
-                tool_name=call["name"],
-                arguments=json.loads(call["arguments"]),
-                tool_call_id=message["tool_calls"][0]["id"],
-            )
+            return Decision(kind="tool", tool_calls=self._parse_tool_calls(message))
         return Decision(kind="final", final_answer=message["content"])
 
 

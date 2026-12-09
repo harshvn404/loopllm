@@ -55,12 +55,7 @@ def test_tool_then_final():
     final = valid_result("finished")
     provider = FakeProvider(
         [
-            Decision(
-                kind="tool",
-                tool_name="echo",
-                arguments={"value": "hi"},
-                tool_call_id="call_1",
-            ),
+            Decision(kind="tool", tool_calls=[{"id": "call_1", "name": "echo", "arguments": {"value": "hi"}}]),
             Decision(kind="final", final_answer=final),
         ]
     )
@@ -70,8 +65,8 @@ def test_tool_then_final():
     assert calls == ["hi"]
     assert len(provider.histories) == 2
     first_step = provider.histories[1][0]
-    assert first_step.observation == "hi"
-    assert first_step.error is None
+    assert first_step.tool_results[0]["observation"] == "hi"
+    assert "error" not in first_step.tool_results[0]
 
 
 def test_invalid_arguments_are_reported_without_running_tool():
@@ -79,12 +74,7 @@ def test_invalid_arguments_are_reported_without_running_tool():
     final = valid_result("recovered")
     provider = FakeProvider(
         [
-            Decision(
-                kind="tool",
-                tool_name="echo",
-                arguments={},
-                tool_call_id="call_1",
-            ),
+            Decision(kind="tool", tool_calls=[{"id": "call_1", "name": "echo", "arguments": {}}]),
             Decision(kind="final", final_answer=final),
         ]
     )
@@ -93,19 +83,14 @@ def test_invalid_arguments_are_reported_without_running_tool():
     assert agent.run("call with bad arguments") == final
     assert calls == []
     first_step = provider.histories[1][0]
-    assert first_step.error == "missing required argument: value"
+    assert first_step.tool_results[0]["error"] == "missing required argument: value"
 
 
 def test_unknown_tool_is_reported_to_the_loop():
     final = valid_result("recovered")
     provider = FakeProvider(
         [
-            Decision(
-                kind="tool",
-                tool_name="nope",
-                arguments={},
-                tool_call_id="call_1",
-            ),
+            Decision(kind="tool", tool_calls=[{"id": "call_1", "name": "nope", "arguments": {}}]),
             Decision(kind="final", final_answer=final),
         ]
     )
@@ -113,25 +98,15 @@ def test_unknown_tool_is_reported_to_the_loop():
 
     assert agent.run("call a missing tool") == final
     first_step = provider.histories[1][0]
-    assert first_step.error == "unknown tool: nope"
+    assert first_step.tool_results[0]["error"] == "unknown tool: nope"
 
 
 def test_step_limit_stops_repeated_tool_calls():
     calls = []
     provider = FakeProvider(
         [
-            Decision(
-                kind="tool",
-                tool_name="echo",
-                arguments={"value": "again"},
-                tool_call_id="call_1",
-            ),
-            Decision(
-                kind="tool",
-                tool_name="echo",
-                arguments={"value": "again"},
-                tool_call_id="call_2",
-            ),
+            Decision(kind="tool", tool_calls=[{"id": "call_1", "name": "echo", "arguments": {"value": "again"}}]),
+            Decision(kind="tool", tool_calls=[{"id": "call_2", "name": "echo", "arguments": {"value": "again"}}]),
         ]
     )
     agent = Agent(provider, echo_registry(calls), max_steps=2)
@@ -147,14 +122,7 @@ def test_step_limit_stops_repeated_tool_calls():
 def test_timeout_stops_slow_provider():
     calls = []
     provider = FakeProvider(
-        [
-            Decision(
-                kind="tool",
-                tool_name="echo",
-                arguments={"value": "late"},
-                tool_call_id="call_1",
-            )
-        ],
+        [Decision(kind="tool", tool_calls=[{"id": "call_1", "name": "echo", "arguments": {"value": "late"}}])],
         delay=0.05,
     )
     agent = Agent(provider, echo_registry(calls), timeout=0.01, max_steps=2)
@@ -176,3 +144,76 @@ def test_streaming_callback_receives_chunks():
 
     assert agent.run("stream please", on_delta=chunks.append) == final
     assert chunks == ["hello", " world"]
+
+
+def test_multiple_tool_calls_in_one_turn():
+    calls = []
+    final = valid_result("both done")
+    provider = FakeProvider(
+        [
+            Decision(
+                kind="tool",
+                tool_calls=[
+                    {"id": "call_1", "name": "echo", "arguments": {"value": "a"}},
+                    {"id": "call_2", "name": "echo", "arguments": {"value": "b"}},
+                ],
+            ),
+            Decision(kind="final", final_answer=final),
+        ]
+    )
+    agent = Agent(provider, echo_registry(calls))
+
+    assert agent.run("do both") == final
+    assert calls == ["a", "b"]
+    step = provider.histories[1][0]
+    assert len(step.tool_results) == 2
+    assert step.tool_results[0]["observation"] == "a"
+    assert step.tool_results[1]["observation"] == "b"
+
+
+def test_bad_tool_call_does_not_block_others():
+    calls = []
+    final = valid_result("recovered")
+    provider = FakeProvider(
+        [
+            Decision(
+                kind="tool",
+                tool_calls=[
+                    {"id": "call_1", "name": "nope", "arguments": {}},
+                    {"id": "call_2", "name": "echo", "arguments": {"value": "ok"}},
+                ],
+            ),
+            Decision(kind="final", final_answer=final),
+        ]
+    )
+    agent = Agent(provider, echo_registry(calls))
+
+    assert agent.run("mixed") == final
+    assert calls == ["ok"]
+    step = provider.histories[1][0]
+    assert step.tool_results[0]["error"] == "unknown tool: nope"
+    assert step.tool_results[1]["observation"] == "ok"
+
+
+def test_max_tool_calls_per_turn():
+    calls = []
+    final = valid_result("capped")
+    provider = FakeProvider(
+        [
+            Decision(
+                kind="tool",
+                tool_calls=[
+                    {"id": "call_1", "name": "echo", "arguments": {"value": "a"}},
+                    {"id": "call_2", "name": "echo", "arguments": {"value": "b"}},
+                    {"id": "call_3", "name": "echo", "arguments": {"value": "c"}},
+                ],
+            ),
+            Decision(kind="final", final_answer=final),
+        ]
+    )
+    agent = Agent(provider, echo_registry(calls), max_tool_calls_per_turn=2)
+
+    assert agent.run("many") == final
+    assert calls == ["a", "b"]
+    step = provider.histories[1][0]
+    assert step.tool_results[2]["error"] == "too many tool calls (max 2)"

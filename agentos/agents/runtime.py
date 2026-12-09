@@ -21,6 +21,7 @@ class Agent:
         max_steps: int = 8,
         timeout: float = 60.0,
         max_final_retries: int = 2,
+        max_tool_calls_per_turn: int = 5,
         store: ExecutionStore | None = None,
     ):
         self.provider = provider
@@ -28,6 +29,7 @@ class Agent:
         self.max_steps = max_steps
         self.timeout = timeout
         self.max_final_retries = max_final_retries
+        self.max_tool_calls_per_turn = max_tool_calls_per_turn
         self.store = store
         self.steps: list[Step] = []
         self.execution_id: str | None = None
@@ -38,7 +40,11 @@ class Agent:
         if not self.store or not self.execution_id:
             return None
         self._step_seq += 1
-        tool_name = step.decision.get("tool_name") if step.decision else None
+        tool_names = [c.get("name") for c in (step.decision.get("tool_calls") or []) if c.get("name")]
+        tool_name = tool_names[0] if len(tool_names) == 1 else None
+        observation = None
+        if step.tool_results:
+            observation = json.dumps(step.tool_results, ensure_ascii=False)
         return self.store.insert_step(
             execution_id=self.execution_id,
             seq=self._step_seq,
@@ -46,7 +52,7 @@ class Agent:
             kind=kind,
             tool_name=tool_name,
             decision=step.decision,
-            observation=step.observation,
+            observation=observation,
             error=step.error,
             feedback=step.feedback,
         )
@@ -134,43 +140,89 @@ class Agent:
                 logger.info("step %s: final answer accepted", index)
                 self._record_step(Step(index, asdict(decision)), "final")
                 return raw
-            tool_name = decision.tool_name or ""
-            logger.info("step %s: tool call name=%s args=%s", index, tool_name, json.dumps(decision.arguments, ensure_ascii=False))
-            started = datetime.now(timezone.utc)
-            t0 = time.monotonic()
-            try:
-                observation = self.tools.execute(decision.tool_name, decision.arguments)
-                duration_ms = int((time.monotonic() - t0) * 1000)
-                logger.info("step %s: tool result name=%s duration_ms=%s chars=%s", index, tool_name, duration_ms, len(observation))
-                step_id = self._record_step(Step(index, asdict(decision), observation=observation), "tool_result")
-                if self.store and self.execution_id and step_id:
-                    finished = datetime.now(timezone.utc)
-                    self.store.insert_tool_execution(
-                        execution_id=self.execution_id,
-                        step_id=step_id,
-                        tool_name=tool_name,
-                        tool_call_id=decision.tool_call_id,
-                        arguments=decision.arguments,
-                        status="completed",
-                        result=observation,
-                        started_at=started,
-                        finished_at=finished,
-                        duration_ms=duration_ms,
+            tool_results = []
+            execution_rows = []
+            calls = list(decision.tool_calls)
+
+            for i, call in enumerate(calls):
+                if i >= self.max_tool_calls_per_turn:
+                    tool_results.append(
+                        {
+                            "tool_call_id": call.get("id"),
+                            "name": call.get("name"),
+                            "arguments": call.get("arguments", {}),
+                            "error": f"too many tool calls (max {self.max_tool_calls_per_turn})",
+                        }
                     )
-            except Exception as exc:
-                duration_ms = int((time.monotonic() - t0) * 1000)
-                logger.warning("step %s: tool error name=%s duration_ms=%s error=%s", index, tool_name, duration_ms, exc)
-                step_id = self._record_step(Step(index, asdict(decision), error=str(exc)), "tool_error")
-                if self.store and self.execution_id and step_id:
-                    finished = datetime.now(timezone.utc)
+                    continue
+                tool_name = call.get("name") or ""
+                arguments = call.get("arguments") or {}
+                logger.info(
+                    "step %s: tool call name=%s args=%s",
+                    index,
+                    tool_name,
+                    json.dumps(arguments, ensure_ascii=False),
+                )
+                started = datetime.now(timezone.utc)
+                t0 = time.monotonic()
+                if call.get("error"):
+                    error = str(call["error"])
+                    duration_ms = int((time.monotonic() - t0) * 1000)
+                    logger.warning("step %s: tool error name=%s error=%s", index, tool_name, error)
+                    result = {
+                        "tool_call_id": call.get("id"),
+                        "name": tool_name,
+                        "arguments": arguments,
+                        "error": error,
+                    }
+                    tool_results.append(result)
+                    execution_rows.append((result, "failed", started, datetime.now(timezone.utc), duration_ms))
+                    continue
+                try:
+                    observation = self.tools.execute(tool_name, arguments)
+                    duration_ms = int((time.monotonic() - t0) * 1000)
+                    logger.info(
+                        "step %s: tool result name=%s duration_ms=%s chars=%s",
+                        index,
+                        tool_name,
+                        duration_ms,
+                        len(observation),
+                    )
+                    result = {
+                        "tool_call_id": call.get("id"),
+                        "name": tool_name,
+                        "arguments": arguments,
+                        "observation": observation,
+                    }
+                    tool_results.append(result)
+                    execution_rows.append((result, "completed", started, datetime.now(timezone.utc), duration_ms))
+                except Exception as exc:
+                    duration_ms = int((time.monotonic() - t0) * 1000)
+                    logger.warning(
+                        "step %s: tool error name=%s duration_ms=%s error=%s",
+                        index, tool_name, duration_ms, exc,
+                    )
+                    result = {
+                        "tool_call_id": call.get("id"),
+                        "name": tool_name,
+                        "arguments": arguments,
+                        "error": str(exc),
+                    }
+                    tool_results.append(result)
+                    execution_rows.append((result, "failed", started, datetime.now(timezone.utc), duration_ms))
+
+            step_id = self._record_step(Step(index, asdict(decision), tool_results=tool_results), "tool_batch")
+            if self.store and self.execution_id and step_id:
+                for result, status, started, finished, duration_ms in execution_rows:
                     self.store.insert_tool_execution(
                         execution_id=self.execution_id,
                         step_id=step_id,
-                        tool_name=tool_name,
-                        tool_call_id=decision.tool_call_id,
-                        arguments=decision.arguments,
-                        status="failed",
-                        error=str(exc),
+                        tool_name=result.get("name") or "",
+                        tool_call_id=result.get("tool_call_id"),
+                        arguments=result.get("arguments"),
+                        status=status,
+                        result=result.get("observation"),
+                        error=result.get("error"),
                         started_at=started,
                         finished_at=finished,
                         duration_ms=duration_ms,
