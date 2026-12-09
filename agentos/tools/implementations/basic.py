@@ -60,18 +60,6 @@ class DeepSeekSearch:
 def add_tools(registry: ToolRegistry, api_key: str) -> ToolRegistry:
     registry.register(
         Tool(
-            name="calculator",
-            description="Evaluate a math expression",
-            parameters={
-                "type": "object",
-                "properties": {"expression": {"type": "string"}},
-                "required": ["expression"],
-            },
-            fn=lambda expression: eval(expression, {"__builtins__": {}}, {}),
-        )
-    )
-    registry.register(
-        Tool(
             name="web_search",
             description=(
                 "Search the web for current information. Returns JSON results "

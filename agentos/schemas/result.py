@@ -57,7 +57,7 @@ RESULT_EXAMPLE = {
     "evidence": [
         {
             "claim": "The claim this source supports",
-            "source": "https://example.com/article or tool:calculator",
+            "source": "https://example.com/article",
             "confidence": "high",
         }
     ],
