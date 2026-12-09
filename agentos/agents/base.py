@@ -16,6 +16,8 @@ DeltaCallback = Callable[[str], None]
 
 SYSTEM_PROMPT = (
     "You are a general AI agent. Use tools when needed. "
+    "For web research: use web_search to find sources, then use fetch_url on the most relevant "
+    "primary URLs before making claims; do not rely on search snippets alone. "
     "When you finish, respond ONLY with a JSON object in json format matching this shape: "
     + json.dumps(RESULT_EXAMPLE)
     + ". For competitor research, set payload.type to competitor_research and make payload.data "
