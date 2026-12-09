@@ -32,7 +32,7 @@ app.add_middleware(
 
 class RunRequest(BaseModel):
     objective: str = Field(min_length=1)
-    max_steps: int = Field(default=8, ge=1, le=20)
+    max_steps: int = Field(default=12, ge=1, le=20)
     timeout: float = Field(default=60.0, gt=0, le=300)
 
 
