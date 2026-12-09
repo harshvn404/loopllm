@@ -36,6 +36,10 @@ class Agent:
         self.execution_id: str | None = None
         self._step_seq = 0
 
+    def _emit(self, on_event: Callable[[dict], None] | None, event: dict) -> None:
+        if on_event:
+            on_event(event)
+
     def _record_step(self, step: Step, kind: str) -> str | None:
         self.steps.append(step)
         if not self.store or not self.execution_id:
@@ -63,6 +67,7 @@ class Agent:
         objective: str,
         on_delta: Callable[[str], None] | None = None,
         on_validation_error: Callable[[list[str], bool], None] | None = None,
+        on_event: Callable[[dict], None] | None = None,
     ) -> str:
         deadline = time.monotonic() + self.timeout
         final_retries = 0
@@ -77,8 +82,9 @@ class Agent:
             logger.info("execution started id=%s model=%s", self.execution_id, getattr(self.provider, "model", "unknown"))
         else:
             logger.info("execution started (no persistence) model=%s", getattr(self.provider, "model", "unknown"))
+        self._emit(on_event, {"type": "started", "execution_id": self.execution_id, "model": getattr(self.provider, "model", "unknown")})
         try:
-            result = self._run(objective, deadline, final_retries, on_delta, on_validation_error)
+            result = self._run(objective, deadline, final_retries, on_delta, on_validation_error, on_event)
         except Exception as exc:
             logger.exception("execution failed id=%s error=%s", self.execution_id, exc)
             if self.store and self.execution_id:
@@ -89,6 +95,7 @@ class Agent:
                 self.execution_id, status="completed", final_result=json.loads(result)
             )
         logger.info("execution completed id=%s steps=%s", self.execution_id, len(self.steps))
+        self._emit(on_event, {"type": "completed", "execution_id": self.execution_id})
         return result
 
     def _run(
@@ -98,17 +105,20 @@ class Agent:
         final_retries: int,
         on_delta: Callable[[str], None] | None,
         on_validation_error: Callable[[list[str], bool], None] | None,
+        on_event: Callable[[dict], None] | None,
     ) -> str:
         for index in range(self.max_steps):
             if time.monotonic() > deadline:
                 raise TimeoutError("agent exceeded time limit")
             logger.info("step %s: deciding", index)
+            self._emit(on_event, {"type": "status", "step": index, "message": "thinking"})
             try:
                 decision = self.provider.decide(
                     objective, self.steps, self.tools, on_delta=on_delta
                 )
             except Exception as exc:
                 logger.warning("step %s: model error: %s", index, exc)
+                self._emit(on_event, {"type": "status", "step": index, "message": f"model error: {exc}"})
                 self._record_step(Step(index, {}, error=f"model error: {exc}"), "model_error")
                 continue
             if decision.kind == "final":
@@ -148,12 +158,14 @@ class Agent:
 
             for i, call in enumerate(calls):
                 if i >= self.max_tool_calls_per_turn:
+                    err = f"too many tool calls (max {self.max_tool_calls_per_turn})"
                     results_by_index[i] = {
                         "tool_call_id": call.get("id"),
                         "name": call.get("name"),
                         "arguments": call.get("arguments", {}),
-                        "error": f"too many tool calls (max {self.max_tool_calls_per_turn})",
+                        "error": err,
                     }
+                    self._emit(on_event, {"type": "tool_error", "step": index, "name": call.get("name"), "error": err})
                 else:
                     runnable.append((i, call))
 
@@ -166,6 +178,7 @@ class Agent:
                     tool_name,
                     json.dumps(arguments, ensure_ascii=False),
                 )
+                self._emit(on_event, {"type": "tool_call", "step": index, "name": tool_name, "arguments": arguments})
                 started = datetime.now(timezone.utc)
                 t0 = time.monotonic()
                 if call.get("error"):
@@ -178,6 +191,7 @@ class Agent:
                         "arguments": arguments,
                         "error": error,
                     }
+                    self._emit(on_event, {"type": "tool_result", "step": index, "name": tool_name, "ok": False, "error": error, "duration_ms": duration_ms})
                     return result, (result, "failed", started, datetime.now(timezone.utc), duration_ms)
                 try:
                     observation = self.tools.execute(tool_name, arguments)
@@ -195,6 +209,7 @@ class Agent:
                         "arguments": arguments,
                         "observation": observation,
                     }
+                    self._emit(on_event, {"type": "tool_result", "step": index, "name": tool_name, "ok": True, "duration_ms": duration_ms, "preview": observation[:300]})
                     return result, (result, "completed", started, datetime.now(timezone.utc), duration_ms)
                 except Exception as exc:
                     duration_ms = int((time.monotonic() - t0) * 1000)
@@ -208,6 +223,7 @@ class Agent:
                         "arguments": arguments,
                         "error": str(exc),
                     }
+                    self._emit(on_event, {"type": "tool_result", "step": index, "name": tool_name, "ok": False, "error": str(exc), "duration_ms": duration_ms})
                     return result, (result, "failed", started, datetime.now(timezone.utc), duration_ms)
 
             if runnable:
